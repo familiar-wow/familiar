@@ -467,7 +467,25 @@ local stub = {
 	-- 2: only attack power's buffs are, not its base
 	secretNpc = "0", -- 1: the merchant's name is secret
 	detector = "ok", -- missing: no issecretvalue; throws: it raises an error
+	auras = "fa", -- whose saved auras exist: fa (ForeverAuras), wa (WeakAuras), many (ForeverAuras
+	-- with 200 more, for paging) or none
 }
+
+-- Saved auras as ForeverAuras and WeakAuras keep them: by id, groups list their children.
+local function savedAuras()
+	local long = "function(event, ...)\n	local x = 1\n" .. string.rep("	-- padding\n", 300) .. "	return true\nend"
+	return { displays = {
+		["Balance"] = { id = "Balance", regionType = "dynamicgroup", controlledChildren = { "Eclipse", "Moonfire DoT" } },
+		["Eclipse"] = { id = "Eclipse", parent = "Balance", regionType = "icon",
+			load = { use_class = true, class = { single = "DRUID" } },
+			triggers = { { trigger = { type = "aura2", unit = "player", auranames = { "Finsternis", "48517" } } } } },
+		["Moonfire DoT"] = { id = "Moonfire DoT", parent = "Balance", regionType = "aurabar",
+			load = { use_never = true },
+			triggers = { { trigger = { type = "custom", custom = long, event = "Status" } } } },
+		["Tab	and\nnewline"] = { id = "Tab	and\nnewline", regionType = "text", displayText = "a\\b" },
+		["Übersicht"] = { id = "Übersicht", regionType = "text" },
+	} }
+end
 
 -- An opaque stand-in for a secret value: arithmetic, comparison, concatenation and tostring
 -- raise. The game is less strict in places (it may format or concatenate a secret into another
@@ -944,6 +962,15 @@ local function api()
 	end
 	if stub.detector == "missing" then e.issecretvalue = nil end
 	e.C_Secrets = { ShouldUnitStatsBeSecret = function() return stub.secretStats ~= "0" end }
+	if stub.auras == "fa" or stub.auras == "many" then e.ForeverAurasSaved = savedAuras() end
+	if stub.auras == "many" then
+		for i = 1, 200 do
+			local id = string.format("Many %03d", i)
+			e.ForeverAurasSaved.displays[id] = { id = id, regionType = "icon",
+				triggers = { { trigger = { type = "aura2", unit = "target", auranames = { "Debuff " .. i } } } } }
+		end
+	end
+	if stub.auras == "wa" then e.WeakAurasSaved = savedAuras() end
 	e.Enum = { BankType = { Character = 0 }, SpellBookSpellBank = { Player = 0 }, SpellBookItemType = { Spell = 1, FutureSpell = 2 } }
 	e.C_Bank = {FetchPurchasedBankTabData = function(kind) assert(kind == 0); return {{ ID = 22 }} end}
 	e.C_SkillInfo = {GetNumSkillLines = function() return 2 end, GetSkillLineInfo = function(i)

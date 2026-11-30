@@ -3,6 +3,8 @@ import { expect, test } from "bun:test";
 import {
 	formatMoney,
 	Game,
+	parseAura,
+	parseAuras,
 	parseBags,
 	parseEquipment,
 	parseLookup,
@@ -499,4 +501,41 @@ test("stats the game hid are listed with a note, and unknown names in the list a
 		healthMax: 1600,
 	});
 	expect(parseStats("armor\t421")).toEqual({ armor: 421 });
+});
+
+test("aura lists and details unescape tabs, line breaks and backslashes", () => {
+	expect(
+		parseAuras(
+			"source\tForeverAuras\ntotal\t9\na\tA\\tB\t\ticon\t0\t\t\na\tG\t\tgroup\t3\tnever\taura2 x\nmore\t2",
+		),
+	).toEqual({
+		source: "ForeverAuras",
+		total: 9,
+		auras: [
+			{ id: "A\tB", kind: "icon" },
+			{
+				id: "G",
+				kind: "group",
+				children: 3,
+				load: "never",
+				triggers: "aura2 x",
+			},
+		],
+		next: 2,
+	});
+	expect(parseAuras("source\tnone")).toEqual({
+		source: "none",
+		total: 0,
+		auras: [],
+	});
+	expect(
+		parseAura(
+			"source\tWeakAuras\nfound\t1\np\tcustom\tline\\none\\\\x\ntruncated",
+		),
+	).toEqual({
+		source: "WeakAuras",
+		found: true,
+		settings: { custom: "line\none\\x" },
+		truncated: true,
+	});
 });

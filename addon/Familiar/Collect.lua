@@ -1268,15 +1268,19 @@ local function lookup(id, arg)
 	end)
 end
 
--- Responds to pull requests from the app: "fetch\n<id>\n<slice>", and for a lookup
--- "fetch\n<id>\nlookup\n<kind>:<id>".
+-- Responds to pull requests from the app: "fetch\n<id>\n<slice>", and with an argument
+-- "fetch\n<id>\n<slice>\n<arg>": "<kind>:<id>" for a lookup, a filter or an id for the auras.
 Transport.OnMessage(function(body)
-	local id, slice, arg = body:match("^fetch\n(%d+)\n([a-z]+)\n?([a-z]*:?%d*)$")
+	local id, slice, arg = body:match("^fetch\n(%d+)\n([a-z]+)\n?(.*)$")
 	if not id then
 		return
 	end
 	if slice == "lookup" then
 		lookup(id, arg)
+		return
+	end
+	if (slice == "auras" or slice == "aura") and ns.Auras then
+		ns.Auras.Fetch(id, slice, arg)
 		return
 	end
 	local fn = COLLECTORS[slice]

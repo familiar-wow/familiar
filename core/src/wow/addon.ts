@@ -1,5 +1,6 @@
 // The addon's files, embedded into the executable at build time. Keep this list in step with
 // Familiar.toc; a test compares them.
+import auras from "../../../addon/Familiar/Auras.lua" with { type: "text" };
 import bank from "../../../addon/Familiar/Bank.lua" with { type: "text" };
 import bells from "../../../addon/Familiar/Bells.lua" with { type: "text" };
 import chat from "../../../addon/Familiar/Chat.lua" with { type: "text" };
@@ -29,6 +30,7 @@ export const FILES: Record<string, string> = {
 	"Links.lua": links,
 	"Style.lua": style,
 	"Collect.lua": collect,
+	"Auras.lua": auras,
 	"Chat.lua": chat,
 	"Familiar.lua": familiar,
 };

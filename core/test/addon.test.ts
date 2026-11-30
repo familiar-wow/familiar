@@ -780,6 +780,128 @@ test("a missing or failing secret check hides the stats, and a secret NPC name i
 	expect(errors).toEqual([]);
 }, 60_000);
 
+test("reads the player's auras: the top level, a group, a search and one aura in detail", async () => {
+	let at = await waitFor(CONNECTED, 0);
+	const call = async (name: string, args: Record<string, unknown> = {}) => {
+		const tool = wowTools(gameState).find((t) => t.name === name);
+		if (!tool) throw new Error(`Missing tool: ${name}`);
+		return (await tool.call(args)) as Record<string, unknown>;
+	};
+	at = await roundTrip("auras", /heard: auras$/, at);
+
+	// The top level: the group and the auras outside it, sorted by name.
+	expect(await call("auras")).toEqual({
+		source: "ForeverAuras",
+		total: 3,
+		auras: [
+			{ id: "Balance", kind: "dynamicgroup", children: 2 },
+			{ id: "Tab\tand\nnewline", kind: "text" },
+			{ id: "Übersicht", kind: "text" },
+		],
+	});
+	// Inside the group, in its order, with what loads them and what they watch.
+	const group = await call("auras", { group: "Balance" });
+	expect(group.auras).toEqual([
+		{
+			id: "Eclipse",
+			parent: "Balance",
+			kind: "icon",
+			load: "DRUID",
+			triggers: "aura2 player Finsternis 48517",
+		},
+		{
+			id: "Moonfire DoT",
+			parent: "Balance",
+			kind: "aurabar",
+			load: "never",
+			triggers: "custom Status",
+		},
+	]);
+	expect(await call("auras", { search: "moon" })).toMatchObject({
+		total: 1,
+		auras: [{ id: "Moonfire DoT" }],
+	});
+
+	// Detail: every setting, custom code only by its length unless asked for.
+	const eclipse = await call("aura", { id: "Eclipse" });
+	expect(eclipse).toMatchObject({
+		source: "ForeverAuras",
+		found: true,
+		settings: {
+			"load.class.single": "DRUID",
+			"load.use_class": "true",
+			"triggers.1.trigger.auranames.1": "Finsternis",
+			"triggers.1.trigger.type": "aura2",
+		},
+	});
+	const moon = (await call("aura", { id: "Moonfire DoT" })) as {
+		settings: Record<string, string>;
+	};
+	expect(moon.settings["triggers.1.trigger.custom"]).toMatch(
+		/^<code, \d+ characters>$/,
+	);
+	const withCode = (await call("aura", {
+		id: "Moonfire DoT",
+		includeCode: true,
+	})) as { settings: Record<string, string> };
+	const code = withCode.settings["triggers.1.trigger.custom"] ?? "";
+	expect(code.startsWith("function(event, ...)\n\tlocal x = 1")).toBe(true);
+	expect(code.endsWith("…")).toBe(true);
+	expect(code.length).toBeLessThanOrEqual(2001);
+
+	// Names with tabs and line breaks survive the trip; an unknown id is not found.
+	expect(await call("aura", { id: "Tab\tand\nnewline" })).toMatchObject({
+		found: true,
+		settings: { displayText: "a\\b" },
+	});
+	expect(await call("aura", { id: "nope" })).toMatchObject({
+		found: false,
+		settings: {},
+	});
+
+	try {
+		// Many auras come in pages that go on where the last one stopped.
+		command("set auras many");
+		command("reload");
+		at = await waitFor(/Connected to the test app\.$/, at);
+		at = await roundTrip("many auras", /heard: many auras$/, at);
+		const seen: string[] = [];
+		let offset: number | undefined = 0;
+		let pages = 0;
+		while (offset !== undefined) {
+			const page = (await call("auras", { search: "many", offset })) as {
+				total: number;
+				auras: { id: string }[];
+				next?: number;
+			};
+			expect(page.total).toBe(200);
+			seen.push(...page.auras.map((a) => a.id));
+			offset = page.next;
+			pages++;
+		}
+		expect(pages).toBeGreaterThan(1);
+		expect(seen).toHaveLength(200);
+		expect(new Set(seen).size).toBe(200);
+		expect(seen[0]).toBe("Many 001");
+
+		// Without ForeverAuras or WeakAuras there is nothing to read.
+		command("set auras none");
+		command("reload");
+		at = await waitFor(/Connected to the test app\.$/, at);
+		at = await roundTrip("no auras", /heard: no auras$/, at);
+		expect(await call("auras")).toEqual({
+			source: "none",
+			total: 0,
+			auras: [],
+		});
+	} finally {
+		command("set auras fa");
+		command("reload");
+		at = await waitFor(/Connected to the test app\.$/, at);
+	}
+	expect(errors).toEqual([]);
+}, 90_000);
+
 test("collector revisions follow late events and restart with the interface", async () => {
 	let at = await waitFor(CONNECTED, 0);
 	const call = async (name: string, args: Record<string, unknown> = {}) => {

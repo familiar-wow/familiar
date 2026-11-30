@@ -91,6 +91,8 @@ test("lists its tools with what a model needs to call them", async () => {
 		"quests",
 		"flightpaths",
 		"lookup",
+		"auras",
+		"aura",
 		"talents",
 		"stats",
 		"professions",
