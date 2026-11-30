@@ -800,7 +800,7 @@ test("reads the player's auras: the top level, a group, a search and one aura in
 			{
 				id: "Shapes",
 				kind: "icon",
-				load: "spec 103,104; class DRUID; talents 2,not 3",
+				load: "spec 103,104; class DRUID; talents DRUID_FERAL_COMBAT,not DRUID_RESTORATION",
 			},
 			{ id: "Tab\tand\nnewline", kind: "text" },
 			{ id: "Übersicht", kind: "text" },

@@ -494,7 +494,7 @@ local function savedAuras()
 		["Shapes"] = { id = "Shapes", regionType = "icon",
 			load = { use_class_and_spec = false, class_and_spec = { multi = { [103] = true, [104] = true } },
 				use_class = true, class = { single = "DRUID" },
-				use_forever_spec = false, forever_spec = { multi = { [2] = true, [3] = false } } } },
+				use_forever_spec = false, forever_spec = { multi = { DRUID_FERAL_COMBAT = true, DRUID_RESTORATION = false } } } },
 		-- Several chosen, but none ticked: it loads nowhere.
 		["Nowhere"] = { id = "Nowhere", regionType = "icon",
 			load = { use_class_and_spec = false, class_and_spec = { multi = {} } } },
