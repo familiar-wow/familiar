@@ -12,9 +12,11 @@ local Auras = {}
 ns.Auras = Auras
 
 local PAGE = 3500 -- bytes of aura rows per list reply; the lane carries about 0.9 KB/s
+local ROW = 7000 -- bytes a single list row may take when it has a page to itself
 local DETAIL = 7000 -- bytes per detail reply
-local CODE = 2000 -- characters of one piece of custom code, when asked for
-local SUMMARY = 160 -- characters of an aura's trigger summary in the list
+local CODE = 2000 -- bytes of one piece of custom code, when asked for
+local SUMMARY = 160 -- bytes of an aura's trigger summary in the list
+local DEPTH = 12 -- levels of settings the detail goes into
 
 -- The addon whose auras these are, and its saved table of auras by id.
 local function source()
@@ -87,7 +89,51 @@ local function triggerSummary(data)
 	return clip(concat(parts, "; "), SUMMARY)
 end
 
--- Where the aura loads: "never" when switched off, else its classes, if any are set.
+-- One load option's selection, as ForeverAuras keeps it: `use_<name>` true for a single value,
+-- false for several (true to include, false to exclude), nil when it does not restrict.
+local function selection(load, name, label)
+	local use, value = load["use_" .. name], load[name]
+	if use == nil or type(value) ~= "table" then
+		return nil
+	end
+	local list = {}
+	if use == true then
+		if value.single ~= nil then
+			list[1] = label(value.single)
+		end
+	else
+		for key, on in pairs(value.multi or {}) do
+			if on == true then
+				list[#list + 1] = label(key)
+			elseif on == false then
+				list[#list + 1] = "not " .. label(key)
+			end
+		end
+		sort(list)
+	end
+	return #list > 0 and concat(list, ",") or nil
+end
+
+local function plain(v)
+	return tostring(v)
+end
+
+-- A specialization ID as its name where the client knows it; ForeverAuras keeps class and spec
+-- together as specialization IDs.
+local function specName(id)
+	local get = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfoByID) or GetSpecializationInfoByID
+	local n = tonumber(id)
+	if get and n then
+		local ok, _, name = pcall(get, n)
+		if ok and type(name) == "string" and name ~= "" then
+			return format("%s (%d)", name, n)
+		end
+	end
+	return tostring(id)
+end
+
+-- Where the aura loads: "never" when switched off, else its class and spec, class (older auras)
+-- and Forever specialization, where set.
 local function loadSummary(data)
 	local load = data.load
 	if type(load) ~= "table" then
@@ -96,21 +142,20 @@ local function loadSummary(data)
 	if load.use_never then
 		return "never"
 	end
-	local class = load.class
-	if load.use_class and type(class) == "table" then
-		if class.single then
-			return tostring(class.single)
-		end
-		local list = {}
-		for name, on in pairs(class.multi or {}) do
-			if on then
-				list[#list + 1] = tostring(name)
-			end
-		end
-		sort(list)
-		return concat(list, ",")
+	local parts = {}
+	local spec = selection(load, "class_and_spec", specName)
+	if spec then
+		parts[#parts + 1] = "spec " .. spec
 	end
-	return ""
+	local class = selection(load, "class", plain)
+	if class then
+		parts[#parts + 1] = "class " .. class
+	end
+	local forever = selection(load, "forever_spec", plain)
+	if forever then
+		parts[#parts + 1] = "talents " .. forever
+	end
+	return concat(parts, "; ")
 end
 
 local function children(data)
@@ -173,9 +218,14 @@ local function list(arg)
 			esc(loadSummary(data)),
 			esc(triggerSummary(data)),
 		}, "\t")
-		if size + #row + 1 > PAGE then
+		-- A page always takes at least one row, so the next page starts further on.
+		if size > 0 and size + #row + 1 > PAGE then
 			lines[#lines + 1] = "more\t" .. (i - 1)
 			break
+		end
+		if #row > ROW then
+			-- Only an aura id thousands of bytes long gets here; it cannot be listed whole.
+			error(format("aura number %d has an id too long to list; it starts %q", i, id:sub(1, 40)))
 		end
 		lines[#lines + 1] = row
 		size = size + #row + 1
@@ -183,13 +233,31 @@ local function list(arg)
 	return concat(lines, "\n")
 end
 
--- Custom code: a function in text, under keys such as custom, customText or a ...Func.
-local function isCode(key, value)
-	if type(value) ~= "string" then
+-- Settings ForeverAuras runs as Lua code (its LoadFunction calls): trigger, untrigger, action,
+-- text and animation code. A custom check in a condition keeps its code under `value`.
+local CODE_KEYS = {
+	custom = true,
+	customTriggerLogic = true,
+	customVariables = true,
+	customDuration = true,
+	customName = true,
+	customIcon = true,
+	customTexture = true,
+	customStacks = true,
+	customText = true,
+	customOnLoad = true,
+	customOnUnload = true,
+	message_custom = true,
+}
+
+local function isCode(key, value, parent)
+	if type(value) ~= "string" or type(key) ~= "string" then
 		return false
 	end
-	local k = type(key) == "string" and key:lower() or ""
-	return k:find("custom", 1, true) ~= nil or k:find("func", 1, true) ~= nil or value:match("^%s*function%s*%(") ~= nil
+	if CODE_KEYS[key] or key:match("^customOverlay%d+$") or key:match("Func$") then
+		return true
+	end
+	return key == "value" and parent.variable == "customcheck"
 end
 
 local function sortedKeys(t)
@@ -222,10 +290,14 @@ local function detail(arg)
 	if type(data) ~= "table" then
 		return "source\t" .. name .. "\nfound\t0"
 	end
-	local lines, size, full = { "source\t" .. name, "found\t1" }, 0, false
+	local lines, size, full, deep = { "source\t" .. name, "found\t1" }, 0, false, false
 	local seen = {}
 	local function walk(t, path, depth)
-		if seen[t] or depth > 12 then
+		if seen[t] then
+			return
+		end
+		if depth > DEPTH then
+			deep = true
 			return
 		end
 		seen[t] = true
@@ -240,8 +312,8 @@ local function detail(arg)
 				walk(v, p, depth + 1)
 			elseif kind == "string" or kind == "number" or kind == "boolean" then
 				local text = tostring(v)
-				if isCode(k, v) then
-					text = withCode == "1" and clip(text, CODE) or format("<code, %d characters>", #text)
+				if isCode(k, v, t) then
+					text = withCode == "1" and clip(text, CODE) or format("<code, %d bytes>", #text)
 				end
 				local row = "p\t" .. esc(p) .. "\t" .. esc(text)
 				if size + #row + 1 > DETAIL then
@@ -254,7 +326,8 @@ local function detail(arg)
 		end
 	end
 	walk(data, "", 0)
-	if full then
+	-- Settings left out, for size or depth.
+	if full or deep then
 		lines[#lines + 1] = "truncated"
 	end
 	return concat(lines, "\n")

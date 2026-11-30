@@ -299,7 +299,7 @@ export interface AuraRow {
 	kind: string;
 	/** Auras directly inside it, for a group. */
 	children?: number;
-	/** "never" when switched off, else the classes it loads for, if set. */
+	/** "never" when switched off, else the specializations, class or Forever talents it loads for. */
 	load?: string;
 	/** What its triggers watch: type, event, unit and the names or IDs, shortened. */
 	triggers?: string;

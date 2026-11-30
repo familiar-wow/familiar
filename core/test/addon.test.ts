@@ -792,9 +792,15 @@ test("reads the player's auras: the top level, a group, a search and one aura in
 	// The top level: the group and the auras outside it, sorted by name.
 	expect(await call("auras")).toEqual({
 		source: "ForeverAuras",
-		total: 3,
+		total: 4,
 		auras: [
 			{ id: "Balance", kind: "dynamicgroup", children: 2 },
+			// Several specializations, one excluded, and an older class setting beside them.
+			{
+				id: "Shapes",
+				kind: "icon",
+				load: "spec 103,104,not 105; class DRUID",
+			},
 			{ id: "Tab\tand\nnewline", kind: "text" },
 			{ id: "Übersicht", kind: "text" },
 		],
@@ -806,7 +812,7 @@ test("reads the player's auras: the top level, a group, a search and one aura in
 			id: "Eclipse",
 			parent: "Balance",
 			kind: "icon",
-			load: "DRUID",
+			load: "spec Balance (102)",
 			triggers: "aura2 player Finsternis 48517",
 		},
 		{
@@ -828,18 +834,29 @@ test("reads the player's auras: the top level, a group, a search and one aura in
 		source: "ForeverAuras",
 		found: true,
 		settings: {
-			"load.class.single": "DRUID",
-			"load.use_class": "true",
+			"load.class_and_spec.single": "102",
+			"load.use_class_and_spec": "true",
 			"triggers.1.trigger.auranames.1": "Finsternis",
 			"triggers.1.trigger.type": "aura2",
+			"conditions.1.check.op": "UNIT_AURA",
 		},
 	});
+	// A custom check is code even when it starts with a comment.
+	expect(
+		(eclipse.settings as Record<string, string>)["conditions.1.check.value"],
+	).toMatch(/^<code, \d+ bytes>$/);
 	const moon = (await call("aura", { id: "Moonfire DoT" })) as {
 		settings: Record<string, string>;
 	};
 	expect(moon.settings["triggers.1.trigger.custom"]).toMatch(
-		/^<code, \d+ characters>$/,
+		/^<code, \d+ bytes>$/,
 	);
+	expect(moon.settings["triggers.1.trigger.customDuration"]).toMatch(
+		/^<code, /,
+	);
+	// Settings about the code are not code: they explain how the trigger behaves.
+	expect(moon.settings["triggers.1.trigger.custom_type"]).toBe("status");
+	expect(moon.settings["triggers.1.trigger.custom_hide"]).toBe("timed");
 	const withCode = (await call("aura", {
 		id: "Moonfire DoT",
 		includeCode: true,
@@ -874,15 +891,18 @@ test("reads the player's auras: the top level, a group, a search and one aura in
 				auras: { id: string }[];
 				next?: number;
 			};
-			expect(page.total).toBe(200);
+			expect(page.total).toBe(201);
+			expect(page.auras.length).toBeGreaterThan(0);
 			seen.push(...page.auras.map((a) => a.id));
 			offset = page.next;
 			pages++;
 		}
 		expect(pages).toBeGreaterThan(1);
-		expect(seen).toHaveLength(200);
-		expect(new Set(seen).size).toBe(200);
-		expect(seen[0]).toBe("Many 001");
+		// The id longer than a page came on a page of its own, and the list went on after it.
+		expect(seen).toHaveLength(201);
+		expect(new Set(seen).size).toBe(201);
+		expect(seen[0]?.length).toBe(4009);
+		expect(seen[1]).toBe("Many 001");
 
 		// Without ForeverAuras or WeakAuras there is nothing to read.
 		command("set auras none");
