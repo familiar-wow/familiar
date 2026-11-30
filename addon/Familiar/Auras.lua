@@ -90,8 +90,10 @@ local function triggerSummary(data)
 end
 
 -- One load option's selection, as ForeverAuras keeps it: `use_<name>` true for a single value,
--- false for several (true to include, false to exclude), nil when it does not restrict.
-local function selection(load, name, label)
+-- false for several, nil when it does not restrict. Only options that cycle through three states
+-- (`tristate`, Forever's talent trees) exclude with false; for the others every stored key counts,
+-- as ForeverAuras tests them. Several with none chosen loads nowhere.
+local function selection(load, name, label, tristate)
 	local use, value = load["use_" .. name], load[name]
 	if use == nil or type(value) ~= "table" then
 		return nil
@@ -103,15 +105,15 @@ local function selection(load, name, label)
 		end
 	else
 		for key, on in pairs(value.multi or {}) do
-			if on == true then
-				list[#list + 1] = label(key)
-			elseif on == false then
+			if tristate and on == false then
 				list[#list + 1] = "not " .. label(key)
+			elseif on ~= nil then
+				list[#list + 1] = label(key)
 			end
 		end
 		sort(list)
 	end
-	return #list > 0 and concat(list, ",") or nil
+	return #list > 0 and concat(list, ",") or "none"
 end
 
 local function plain(v)
@@ -151,7 +153,7 @@ local function loadSummary(data)
 	if class then
 		parts[#parts + 1] = "class " .. class
 	end
-	local forever = selection(load, "forever_spec", plain)
+	local forever = selection(load, "forever_spec", plain, true)
 	if forever then
 		parts[#parts + 1] = "talents " .. forever
 	end
@@ -233,8 +235,8 @@ local function list(arg)
 	return concat(lines, "\n")
 end
 
--- Settings ForeverAuras runs as Lua code (its LoadFunction calls): trigger, untrigger, action,
--- text and animation code. A custom check in a condition keeps its code under `value`.
+-- Settings ForeverAuras runs as Lua code (every LoadFunction call at e09449d that reads a saved
+-- setting): trigger, untrigger, action, text, animation, anchor and dynamic group code. A custom check in a condition keeps its code under `value`.
 local CODE_KEYS = {
 	custom = true,
 	customTriggerLogic = true,
@@ -248,6 +250,10 @@ local CODE_KEYS = {
 	customOnLoad = true,
 	customOnUnload = true,
 	message_custom = true,
+	customSort = true, -- dynamic group order
+	customGrow = true, -- dynamic group layout
+	customAnchorPerUnit = true, -- dynamic group anchors
+	customAnchor = true, -- the aura's own anchor
 }
 
 local function isCode(key, value, parent)

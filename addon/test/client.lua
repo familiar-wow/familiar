@@ -475,7 +475,9 @@ local stub = {
 local function savedAuras()
 	local long = "function(event, ...)\n\tlocal x = 1\n" .. string.rep("\t-- padding\n", 300) .. "\treturn true\nend"
 	return { displays = {
-		["Balance"] = { id = "Balance", regionType = "dynamicgroup", controlledChildren = { "Eclipse", "Moonfire DoT" } },
+		["Balance"] = { id = "Balance", regionType = "dynamicgroup", controlledChildren = { "Eclipse", "Moonfire DoT" },
+			grow = "CUSTOM", sort = "custom", customGrow = long, customSort = "function(a, b) return a > b end",
+			customAnchorPerUnit = "function() end", customAnchor = "function() return UIParent end" },
 		-- Loads for one specialization (102, which the stub client names Balance).
 		["Eclipse"] = { id = "Eclipse", parent = "Balance", regionType = "icon",
 			load = { use_class_and_spec = true, class_and_spec = { single = 102, multi = {} } },
@@ -488,10 +490,14 @@ local function savedAuras()
 			load = { use_never = true },
 			triggers = { { trigger = { type = "custom", custom = long, event = "Status",
 				custom_type = "status", custom_hide = "timed", customDuration = "function() return 5 end" } } } },
-		-- Several specializations, one of them excluded; and an older aura with a class.
+		-- Several specializations, an older class setting, and Forever talent trees, one excluded.
 		["Shapes"] = { id = "Shapes", regionType = "icon",
-			load = { use_class_and_spec = false, class_and_spec = { multi = { [103] = true, [104] = true, [105] = false } },
-				use_class = true, class = { single = "DRUID" } } },
+			load = { use_class_and_spec = false, class_and_spec = { multi = { [103] = true, [104] = true } },
+				use_class = true, class = { single = "DRUID" },
+				use_forever_spec = false, forever_spec = { multi = { [2] = true, [3] = false } } } },
+		-- Several chosen, but none ticked: it loads nowhere.
+		["Nowhere"] = { id = "Nowhere", regionType = "icon",
+			load = { use_class_and_spec = false, class_and_spec = { multi = {} } } },
 		["Tab	and\nnewline"] = { id = "Tab	and\nnewline", regionType = "text", displayText = "a\\b" },
 		["Übersicht"] = { id = "Übersicht", regionType = "text" },
 	} }

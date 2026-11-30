@@ -792,14 +792,15 @@ test("reads the player's auras: the top level, a group, a search and one aura in
 	// The top level: the group and the auras outside it, sorted by name.
 	expect(await call("auras")).toEqual({
 		source: "ForeverAuras",
-		total: 4,
+		total: 5,
 		auras: [
 			{ id: "Balance", kind: "dynamicgroup", children: 2 },
-			// Several specializations, one excluded, and an older class setting beside them.
+			{ id: "Nowhere", kind: "icon", load: "spec none" },
+			// Several specializations, an older class setting, and talent trees with one excluded.
 			{
 				id: "Shapes",
 				kind: "icon",
-				load: "spec 103,104,not 105; class DRUID",
+				load: "spec 103,104; class DRUID; talents 2,not 3",
 			},
 			{ id: "Tab\tand\nnewline", kind: "text" },
 			{ id: "Übersicht", kind: "text" },
@@ -841,6 +842,30 @@ test("reads the player's auras: the top level, a group, a search and one aura in
 			"conditions.1.check.op": "UNIT_AURA",
 		},
 	});
+	// A dynamic group's order, layout and anchors are code; their mode settings are not.
+	const balance = (await call("aura", { id: "Balance" })) as {
+		settings: Record<string, string>;
+	};
+	for (const key of [
+		"customGrow",
+		"customSort",
+		"customAnchorPerUnit",
+		"customAnchor",
+	])
+		expect(balance.settings[key]).toMatch(/^<code, \d+ bytes>$/);
+	expect(balance.settings.grow).toBe("CUSTOM");
+	expect(balance.settings.sort).toBe("custom");
+	const balanceCode = (await call("aura", {
+		id: "Balance",
+		includeCode: true,
+	})) as {
+		settings: Record<string, string>;
+	};
+	expect(balanceCode.settings.customSort).toBe(
+		"function(a, b) return a > b end",
+	);
+	expect(balanceCode.settings.customGrow?.endsWith("…")).toBe(true);
+	expect(balanceCode.settings.customGrow?.length).toBeLessThanOrEqual(2001);
 	// A custom check is code even when it starts with a comment.
 	expect(
 		(eclipse.settings as Record<string, string>)["conditions.1.check.value"],
