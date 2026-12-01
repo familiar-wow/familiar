@@ -467,6 +467,7 @@ local stub = {
 	-- 2: only attack power's buffs are, not its base
 	secretNpc = "0", -- 1: the merchant's name is secret
 	detector = "ok", -- missing: no issecretvalue; throws: it raises an error
+	importAnswer = "wait", -- ForeverAuras' import window: wait, accept or decline
 	auras = "fa", -- whose saved auras exist: fa (ForeverAuras), wa (WeakAuras), many (ForeverAuras
 	-- with 200 more, for paging) or none
 }
@@ -979,7 +980,55 @@ local function api()
 	if stub.detector == "missing" then e.issecretvalue = nil end
 	e.C_Secrets = { ShouldUnitStatsBeSecret = function() return stub.secretStats ~= "0" end }
 	e.GetSpecializationInfoByID = function(id) if id == 102 then return 102, "Balance" end end
-	if stub.auras == "fa" or stub.auras == "many" then e.ForeverAurasSaved = savedAuras() end
+	if stub.auras == "fa" or stub.auras == "many" then
+		e.ForeverAurasSaved = savedAuras()
+		-- Stand-ins for ForeverAuras' API and the two libraries it encodes with. Encoding keeps
+		-- a copy of the table and hands back a token; the import window reports what it got.
+		local encoded = {}
+		local displays = e.ForeverAurasSaved.displays
+		e.ForeverAurasLibSerialize = {
+			SerializeEx = function(_, config, t)
+				assert(config.errorOnUnserializableType == false)
+				encoded[#encoded + 1] = copy(t)
+				return "LS" .. #encoded
+			end,
+		}
+		local deflate = {
+			CompressDeflate = function(_, s, config) assert(config.level == 9); return "Z" .. s end,
+			EncodeForPrint = function(_, s) return "P" .. s end,
+		}
+		e.LibStub = function(name) if name == "LibDeflate" then return deflate end end
+		e.ForeverAurasAPI = {
+			ExportAura = function(_, id) return displays[id] and ("EXPORT " .. id) end,
+			DecodeAuraString = function(_, s)
+				local id = s:match("^EXPORT (.+)$")
+				local data = id and displays[id]
+				if not data then return nil end
+				local children
+				for _, child in ipairs(data.controlledChildren or {}) do
+					children = children or {}
+					children[#children + 1] = copy(displays[child])
+				end
+				return { m = "d", d = copy(data), c = children, v = 2000 }
+			end,
+			ImportAura = function(_, s, callback)
+				if stub.combat == "1" then return false, "in combat" end
+				local n = tonumber(s:match("^!WA:2!PZLS(%d+)$"))
+				local t = n and encoded[n]
+				if not t then return false, "not an aura import string" end
+				out("import", t.d.id)
+				if stub.importAnswer ~= "wait" then
+					local accepted = stub.importAnswer == "accept"
+					if accepted then
+						displays[t.d.id] = t.d
+						for _, child in ipairs(t.c or {}) do displays[child.id] = child end
+					end
+					callback(accepted, t.d.id)
+				end
+				return true
+			end,
+		}
+	end
 	if stub.auras == "many" then
 		-- One id far longer than a page: it gets a page to itself, the list goes on after it.
 		local huge = "Many 000 " .. string.rep("x", 4000)

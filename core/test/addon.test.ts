@@ -66,6 +66,8 @@ const fonts: string[] = [];
 /** What the window's font strings showed, each time a test asked. */
 const texts: string[] = [];
 const errors: string[] = [];
+/** The auras ForeverAuras' import window was opened with. */
+const imports: string[] = [];
 /** What clicks on links in the window opened: "itemref <link>" or "questlog <id>". */
 const clicks: string[] = [];
 let game: Bun.Subprocess<"pipe", "pipe", "pipe">;
@@ -181,6 +183,7 @@ beforeAll(async () => {
 				if (line.startsWith("font ")) fonts.push(line.slice(5));
 				if (line.startsWith("texts ")) texts.push(line.slice(6));
 				if (line.startsWith("error ")) errors.push(line.slice(6));
+				if (line.startsWith("import ")) imports.push(line.slice(7));
 				if (line.startsWith("itemref ") || line.startsWith("questlog "))
 					clicks.push(line);
 			}
@@ -941,6 +944,128 @@ test("reads the player's auras: the top level, a group, a search and one aura in
 		});
 	} finally {
 		command("set auras fa");
+		command("reload");
+		at = await waitFor(/Connected to the test app\.$/, at);
+	}
+	expect(errors).toEqual([]);
+}, 90_000);
+
+test("a change to an aura goes through ForeverAuras' import window and only counts once accepted", async () => {
+	let at = await waitFor(CONNECTED, 0);
+	const tool = (name: string) => {
+		const found = wowTools(gameState).find((t) => t.name === name);
+		if (!found) throw new Error(`Missing tool: ${name}`);
+		return found;
+	};
+	const call = async (name: string, args: Record<string, unknown>) =>
+		(await tool(name).call(args)) as Record<string, unknown>;
+	const settings = async (id: string) =>
+		(await call("aura", { id })) as {
+			settings: Record<string, string>;
+			lastImport?: string;
+		};
+	at = await roundTrip("aura edits", /heard: aura edits$/, at);
+	const change = {
+		id: "Eclipse",
+		changes: [
+			{ path: "triggers.1.trigger.auranames.1", value: "Mondfeuer" },
+			{ path: "load.use_never", value: "true", as: "boolean" },
+			{ path: "width", value: "64", as: "number" },
+			{ path: "triggers.1.trigger.unit" },
+		],
+	};
+	try {
+		// The window opens with the changed copy; until the player accepts, nothing changes.
+		expect(await call("aura_edit", change)).toMatchObject({
+			opened: true,
+			changes: 4,
+		});
+		expect(imports.at(-1)).toBe("Eclipse");
+		let eclipse = await settings("Eclipse");
+		expect(eclipse.settings["triggers.1.trigger.auranames.1"]).toBe(
+			"Finsternis",
+		);
+		expect(eclipse.settings["triggers.1.trigger.unit"]).toBe("player");
+		expect(eclipse.lastImport).toBeUndefined();
+
+		// Accepted: the change is there, with its types, and the brain learns the outcome.
+		command("set importAnswer accept");
+		await call("aura_edit", change);
+		eclipse = await settings("Eclipse");
+		expect(eclipse.settings).toMatchObject({
+			"triggers.1.trigger.auranames.1": "Mondfeuer",
+			"triggers.1.trigger.auranames.2": "48517",
+			"load.use_never": "true",
+			width: "64",
+		});
+		expect(eclipse.settings["triggers.1.trigger.unit"]).toBeUndefined();
+		expect(eclipse.lastImport).toBe("accepted");
+
+		// A group's own setting: its children stay as they were.
+		await call("aura_edit", {
+			id: "Balance",
+			changes: [{ path: "grow", value: "LEFT" }],
+		});
+		expect((await settings("Balance")).settings.grow).toBe("LEFT");
+		expect(
+			(await settings("Eclipse")).settings["triggers.1.trigger.auranames.1"],
+		).toBe("Mondfeuer");
+
+		// Declined: nothing changes, and the brain learns that too.
+		command("set importAnswer decline");
+		await call("aura_edit", {
+			id: "Eclipse",
+			changes: [{ path: "width", value: "32", as: "number" }],
+		});
+		eclipse = await settings("Eclipse");
+		expect(eclipse.settings.width).toBe("64");
+		expect(eclipse.lastImport).toBe("declined");
+
+		// What cannot be done says why.
+		await expect(
+			tool("aura_edit").call({
+				id: "Eclipse",
+				changes: [{ path: "id", value: "Other" }],
+			}),
+		).rejects.toThrow(/id cannot be changed/);
+		await expect(
+			tool("aura_edit").call({
+				id: "Eclipse",
+				changes: [{ path: "triggers.1.trigger.type.x", value: "1" }],
+			}),
+		).rejects.toThrow(/is a value/);
+		await expect(
+			tool("aura_edit").call({
+				id: "nope",
+				changes: [{ path: "width", value: "1", as: "number" }],
+			}),
+		).rejects.toThrow(/No aura with this id/);
+		await expect(
+			tool("aura_edit").call({
+				id: "Eclipse",
+				changes: [{ path: "x", value: "y".repeat(5000) }],
+			}),
+		).rejects.toThrow(/at most 4000/);
+		await expect(
+			tool("aura_edit").call({ id: "Eclipse", changes: [] }),
+		).rejects.toThrow(/No changes/);
+		await expect(
+			tool("aura_edit").call({
+				id: "Eclipse",
+				changes: [{ path: "width", value: "yes", as: "boolean" }],
+			}),
+		).rejects.toThrow(/true or false/);
+		command("set combat 1");
+		await expect(
+			tool("aura_edit").call({
+				id: "Eclipse",
+				changes: [{ path: "width", value: "1", as: "number" }],
+			}),
+		).rejects.toThrow(/in combat/);
+	} finally {
+		command("set combat 0");
+		command("set importAnswer wait");
+		// The saved auras as they were, for later tests.
 		command("reload");
 		at = await waitFor(/Connected to the test app\.$/, at);
 	}

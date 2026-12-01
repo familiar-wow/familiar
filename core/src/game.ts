@@ -319,8 +319,28 @@ export interface AuraState {
 	found: boolean;
 	/** The aura's settings as path and value, such as "triggers.1.trigger.auranames.1". */
 	settings: Record<string, string>;
+	/** How the player decided on the last change Familiar offered for this aura, this session. */
+	lastImport?: "accepted" | "declined";
 	truncated?: boolean;
 }
+
+export type AuraValue = string | number | boolean;
+
+export interface AuraEdit {
+	/** Settings to set, by path as the aura tool shows them. */
+	set?: Record<string, AuraValue>;
+	/** Settings to remove, by path. */
+	remove?: string[];
+}
+
+export interface AuraEditResult {
+	opened: true;
+	changes: number;
+	note: string;
+}
+
+/** The most a change may take on its way down: about eight font-bank packets. */
+export const MAX_AURA_EDIT = 4000;
 
 export interface SliceMap {
 	eq: EquipmentState;
@@ -517,6 +537,48 @@ export class Game {
 		return this.pull(`aura:${arg}`, "aura", arg, (_rev, payload) =>
 			parseAura(payload),
 		);
+	}
+
+	/**
+	 * Offers a change to one of the player's auras in ForeverAuras' import window (FAM-71). The
+	 * addon applies it to an exported copy; nothing changes until the player accepts it there.
+	 */
+	async auraEdit(id: string, change: AuraEdit): Promise<AuraEditResult> {
+		const lines = [escapeField(id)];
+		for (const [path, value] of Object.entries(change.set ?? {})) {
+			const kind =
+				typeof value === "number"
+					? "n"
+					: typeof value === "boolean"
+						? "b"
+						: "s";
+			if (kind === "n" && !Number.isFinite(value))
+				throw new Error(`${path}: not a finite number.`);
+			lines.push(
+				`s\t${escapeField(path)}\t${kind}${escapeField(String(value))}`,
+			);
+		}
+		for (const path of change.remove ?? [])
+			lines.push(`r\t${escapeField(path)}`);
+		if (lines.length === 1) throw new Error("No changes given.");
+		const arg = lines.join("\n");
+		const bytes = new TextEncoder().encode(arg).length;
+		if (bytes > MAX_AURA_EDIT)
+			throw new Error(
+				`The change is ${bytes} bytes; at most ${MAX_AURA_EDIT} fit. Change less at once.`,
+			);
+		return this.pull(`auraedit:${arg}`, "auraedit", arg, (_rev, payload) => {
+			const [kind, count] = payload.split("\t");
+			if (kind !== "opened")
+				throw new Error(
+					"The addon did not say whether it opened the import window.",
+				);
+			return {
+				opened: true,
+				changes: optInt(count) ?? 0,
+				note: "ForeverAuras' import window is open in the game. The change takes effect only if the player accepts it there; the aura tool shows lastImport once the player decided.",
+			};
+		});
 	}
 
 	/** Asks the addon once; concurrent calls with the same key share the answer. */
@@ -1215,6 +1277,11 @@ export function parseAura(payload: string): AuraState {
 		const parts = line.split("\t").map(unescapeField);
 		if (parts[0] === "source") out.source = auraSource(parts[1]);
 		else if (parts[0] === "found") out.found = parts[1] === "1";
+		else if (
+			parts[0] === "import" &&
+			(parts[1] === "accepted" || parts[1] === "declined")
+		)
+			out.lastImport = parts[1];
 		else if (parts[0] === "p" && parts[1] !== undefined)
 			out.settings[parts[1]] = parts[2] ?? "";
 	}
