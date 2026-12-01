@@ -93,6 +93,7 @@ test("lists its tools with what a model needs to call them", async () => {
 		"lookup",
 		"auras",
 		"aura",
+		"aura_edit",
 		"talents",
 		"stats",
 		"professions",

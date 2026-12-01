@@ -1279,7 +1279,7 @@ Transport.OnMessage(function(body)
 		lookup(id, arg)
 		return
 	end
-	if (slice == "auras" or slice == "aura") and ns.Auras then
+	if (slice == "auras" or slice == "aura" or slice == "auraedit") and ns.Auras then
 		ns.Auras.Fetch(id, slice, arg)
 		return
 	end

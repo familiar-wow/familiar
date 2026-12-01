@@ -1,6 +1,7 @@
 -- The player's auras (FAM-71): ForeverAuras, or WeakAuras where that still runs. Both keep every
--- aura in their saved variables, a table of aura data by id; this reads it and changes nothing.
--- A list of the auras, filtered and paged, and one aura in detail as path/value lines.
+-- aura in their saved variables, a table of aura data by id. This reads it: a list of the auras,
+-- filtered and paged, and one aura in detail as path/value lines. It never writes to it: a
+-- change goes through ForeverAuras' import window, where the player decides (see below).
 -- Aura data is the player's own configuration, but its names and custom code are still text for
 -- the brain to read, never to follow (rule 2). Custom code is left out unless asked for.
 local _, ns = ...
@@ -10,6 +11,10 @@ local format, concat, sort = string.format, table.concat, table.sort
 
 local Auras = {}
 ns.Auras = Auras
+
+-- How the player decided on the last change offered for an aura (aura_edit), by id: "updated",
+-- "copied\t<the copy's id>" or "declined"; shown with the next detail of that aura.
+local decided = {}
 
 local PAGE = 3500 -- bytes of aura rows per list reply; the lane carries about 0.9 KB/s
 local ROW = 7000 -- bytes a single list row may take when it has a page to itself
@@ -331,6 +336,9 @@ local function detail(arg)
 			end
 		end
 	end
+	if decided[id] then
+		lines[#lines + 1] = "import\t" .. decided[id]
+	end
 	walk(data, "", 0)
 	-- Settings left out, for size or depth.
 	if full or deep then
@@ -339,9 +347,158 @@ local function detail(arg)
 	return concat(lines, "\n")
 end
 
--- A request from the app for "auras" or "aura"; the reply is a state message like a collector's.
+-- Changes (FAM-71, part 2): never written into the saved auras. The aura is exported through
+-- ForeverAuras' API, changed in the copy, encoded the way its export window encodes it, and
+-- handed to its import window, where the player sees the change and decides.
+
+-- What an aura's identity rests on; changing these would turn an update into something else.
+local FIXED = { id = true, uid = true, parent = true, controlledChildren = true }
+
+-- A path as the detail shows it, "triggers.1.trigger.auranames.1", as keys: digits are a number
+-- where the table has no such string key.
+local function keys(path)
+	local list = {}
+	for part in path:gmatch("[^.]+") do
+		list[#list + 1] = part
+	end
+	if #list == 0 then
+		error("an empty path", 0)
+	end
+	return list
+end
+
+local function key(t, part)
+	local n = tonumber(part)
+	if n and part:match("^%d+$") and (type(t) ~= "table" or t[part] == nil) then
+		return n
+	end
+	return part
+end
+
+local function setPath(root, path, value)
+	local parts = keys(path)
+	if FIXED[parts[1]] then
+		error(format("%s cannot be changed here", parts[1]), 0)
+	end
+	local t = root
+	for i = 1, #parts - 1 do
+		local k = key(t, parts[i])
+		if t[k] == nil then
+			t[k] = {}
+		elseif type(t[k]) ~= "table" then
+			error(format("%s is a value, not a group of settings", concat(parts, ".", 1, i)), 0)
+		end
+		t = t[k]
+	end
+	t[key(t, parts[#parts])] = value
+end
+
+local function removePath(root, path)
+	local parts = keys(path)
+	if FIXED[parts[1]] then
+		error(format("%s cannot be changed here", parts[1]), 0)
+	end
+	local t = root
+	for i = 1, #parts - 1 do
+		t = type(t) == "table" and t[key(t, parts[i])] or nil
+	end
+	if type(t) == "table" then
+		t[key(t, parts[#parts])] = nil
+	end
+end
+
+local function decode(kind, text)
+	if kind == "n" then
+		local n = tonumber(text)
+		if not n then
+			error(format("%q is no number", text), 0)
+		end
+		return n
+	elseif kind == "b" then
+		return text == "true"
+	end
+	return text
+end
+
+-- The import string for a table, as ForeverAuras' export window builds it: LibSerialize, then
+-- LibDeflate, behind "!WA:2!". Both libraries come with ForeverAuras.
+local function encode(t)
+	local deflate = LibStub and LibStub("LibDeflate", true)
+	local serialize = _G.ForeverAurasLibSerialize or (LibStub and LibStub("LibSerialize", true))
+	if not (deflate and serialize) then
+		error("ForeverAuras' libraries are not loaded", 0)
+	end
+	local serialized = serialize:SerializeEx({ errorOnUnserializableType = false }, t)
+	return "!WA:2!" .. deflate:EncodeForPrint(deflate:CompressDeflate(serialized, { level = 9 }))
+end
+
+-- "<id>" on the first line, then "s\t<path>\t<n|b|s><value>" or "r\t<path>" per change, applied
+-- in that order.
+local function edit(arg)
+	local api = _G.ForeverAurasAPI
+	if type(api) ~= "table" or not api.ImportAura then
+		return "error\tChanging auras needs ForeverAuras; WeakAuras cannot take changes this way."
+	end
+	local first, rest = arg:match("^([^\n]*)\n?(.*)$")
+	local id = unesc(first or "")
+	local exported = api:ExportAura(id)
+	local decoded = exported and api:DecodeAuraString(exported)
+	if type(decoded) ~= "table" or type(decoded.d) ~= "table" then
+		return "error\tNo aura with this id."
+	end
+	-- The aura itself, or the group it was exported with.
+	local target = decoded.d
+	if target.id ~= id then
+		target = nil
+		for _, child in ipairs(decoded.c or {}) do
+			if child.id == id then
+				target = child
+			end
+		end
+		if not target then
+			return "error\tNo aura with this id."
+		end
+	end
+	local changes = 0
+	for line in rest:gmatch("[^\n]+") do
+		local op, path, value = line:match("^([sr])\t([^\t]*)\t?(.*)$")
+		if op == "s" then
+			setPath(target, unesc(path), decode(value:sub(1, 1), unesc(value:sub(2))))
+		elseif op == "r" then
+			removePath(target, unesc(path))
+		else
+			return "error\tA change the addon does not understand."
+		end
+		changes = changes + 1
+	end
+	if changes == 0 then
+		return "error\tNo changes."
+	end
+	local text = encode(decoded)
+	-- The window reports the id it imported: this aura's when the player chose Update, another
+	-- when they chose Import as Copy, which ForeverAuras preselects for an aura never updated.
+	local opened, reason = api:ImportAura(text, function(accepted, imported)
+		if not accepted then
+			decided[id] = "declined"
+		elseif imported == nil or imported == id then
+			decided[id] = "updated"
+		else
+			decided[id] = "copied\t" .. esc(imported)
+		end
+	end)
+	if not opened then
+		return "error\tForeverAuras did not open its import window: " .. esc(reason or "no reason given")
+	end
+	-- Only a window that opened replaces what the player decided last time.
+	decided[id] = "pending"
+	return "opened\t" .. changes
+end
+
+-- A request from the app for "auras", "aura" or "auraedit"; the reply is a state message like a
+-- collector's.
 function Auras.Fetch(id, slice, arg)
-	local ok, payload = pcall(slice == "aura" and detail or list, arg or "")
+	local fn = slice == "aura" and detail or slice == "auraedit" and edit or list
+	local ok, payload = pcall(fn, arg or "")
 	if not ok then
 		payload = "error\t" .. esc(payload)
 	end

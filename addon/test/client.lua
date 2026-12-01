@@ -471,6 +471,9 @@ local stub = {
 	-- with 200 more, for paging) or none
 }
 
+-- ForeverAuras' import window while it is open: the aura offered and who to tell.
+local importWindow
+
 -- Saved auras as ForeverAuras and WeakAuras keep them: by id, groups list their children.
 local function savedAuras()
 	local long = "function(event, ...)\n\tlocal x = 1\n" .. string.rep("\t-- padding\n", 300) .. "\treturn true\nend"
@@ -979,7 +982,51 @@ local function api()
 	if stub.detector == "missing" then e.issecretvalue = nil end
 	e.C_Secrets = { ShouldUnitStatsBeSecret = function() return stub.secretStats ~= "0" end }
 	e.GetSpecializationInfoByID = function(id) if id == 102 then return 102, "Balance" end end
-	if stub.auras == "fa" or stub.auras == "many" then e.ForeverAurasSaved = savedAuras() end
+	if stub.auras == "fa" or stub.auras == "many" then
+		e.ForeverAurasSaved = savedAuras()
+		-- Stand-ins for ForeverAuras' API and the two libraries it encodes with. Encoding keeps
+		-- a copy of the table and hands back a token; the import window reports what it got.
+		local encoded = {}
+		local displays = e.ForeverAurasSaved.displays
+		e.ForeverAurasLibSerialize = {
+			SerializeEx = function(_, config, t)
+				assert(config.errorOnUnserializableType == false)
+				encoded[#encoded + 1] = copy(t)
+				return "LS" .. #encoded
+			end,
+		}
+		local deflate = {
+			CompressDeflate = function(_, s, config) assert(config.level == 9); return "Z" .. s end,
+			EncodeForPrint = function(_, s) return "P" .. s end,
+		}
+		e.LibStub = function(name) if name == "LibDeflate" then return deflate end end
+		-- The import window stays open until the player decides ("importwindow update|copy|
+		-- decline"); another import is refused meanwhile, as ForeverAurasAPI does.
+		e.ForeverAurasAPI = {
+			ExportAura = function(_, id) return displays[id] and ("EXPORT " .. id) end,
+			DecodeAuraString = function(_, s)
+				local id = s:match("^EXPORT (.+)$")
+				local data = id and displays[id]
+				if not data then return nil end
+				local children
+				for _, child in ipairs(data.controlledChildren or {}) do
+					children = children or {}
+					children[#children + 1] = copy(displays[child])
+				end
+				return { m = "d", d = copy(data), c = children, v = 2000 }
+			end,
+			ImportAura = function(_, s, callback)
+				if stub.combat == "1" then return false, "in combat" end
+				if importWindow then return false, "another import is still open" end
+				local n = tonumber(s:match("^!WA:2!PZLS(%d+)$"))
+				local t = n and encoded[n]
+				if not t then return false, "not an aura import string" end
+				out("import", t.d.id)
+				importWindow = { aura = t, callback = callback, displays = displays }
+				return true
+			end,
+		}
+	end
 	if stub.auras == "many" then
 		-- One id far longer than a page: it gets a page to itself, the list goes on after it.
 		local huge = "Many 000 " .. string.rep("x", 4000)
@@ -1152,6 +1199,8 @@ end
 
 local function startUI(isLogin, isReload)
 	frames, editBoxes, strings = {}, {}, {}
+	-- A new interface has no import window open; the old one's callback is gone with it.
+	importWindow = nil
 	env = api()
 	env.FamiliarDB = copy(saved.FamiliarDB)
 	local ns = {}
@@ -1289,6 +1338,40 @@ for line in io.lines() do
 		local slot, id = rest:match("^(%d+)%s+(%d+)$")
 		env._equip(tonumber(slot), tonumber(id))
 		fire("PLAYER_EQUIPMENT_CHANGED", tonumber(slot), true)
+	elseif command == "importwindow" then
+		-- The player's choice in ForeverAuras' import window: update, copy or decline.
+		local w = importWindow
+		assert(w, "no import window is open")
+		importWindow = nil
+		if rest == "update" then
+			w.displays[w.aura.d.id] = w.aura.d
+			for _, child in ipairs(w.aura.c or {}) do w.displays[child.id] = child end
+			w.callback(true, w.aura.d.id)
+		elseif rest == "copy" then
+			local id = w.aura.d.id .. " 2"
+			w.aura.d.id = id
+			w.displays[id] = w.aura.d
+			w.callback(true, id)
+		else
+			w.callback(false)
+		end
+	elseif command == "luatype" then
+		-- The Lua type of a saved aura's setting: "luatype <id>|<path>".
+		local id, path = rest:match("^([^|]+)|(.+)$")
+		local t = env.ForeverAurasSaved.displays[id]
+		for part in path:gmatch("[^.]+") do
+			if type(t) ~= "table" then
+				t = nil
+				break
+			end
+			-- A string key first, else the number; `false` is a value, not a missing one.
+			local k = part
+			if t[k] == nil and tonumber(part) then
+				k = tonumber(part)
+			end
+			t = t[k]
+		end
+		out("luatype", type(t))
 	elseif command == "texts" then
 		local shown = {}
 		for _, fontString in ipairs(strings) do
