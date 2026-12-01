@@ -12,6 +12,6 @@
 		"typecheck": "bun run --filter '*' typecheck"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.6"
+		"@biomejs/biome": "2.6.9"
 	}
 }
