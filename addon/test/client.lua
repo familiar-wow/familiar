@@ -1199,6 +1199,8 @@ end
 
 local function startUI(isLogin, isReload)
 	frames, editBoxes, strings = {}, {}, {}
+	-- A new interface has no import window open; the old one's callback is gone with it.
+	importWindow = nil
 	env = api()
 	env.FamiliarDB = copy(saved.FamiliarDB)
 	local ns = {}
@@ -1358,7 +1360,16 @@ for line in io.lines() do
 		local id, path = rest:match("^([^|]+)|(.+)$")
 		local t = env.ForeverAurasSaved.displays[id]
 		for part in path:gmatch("[^.]+") do
-			t = type(t) == "table" and (t[part] ~= nil and t[part] or t[tonumber(part)]) or nil
+			if type(t) ~= "table" then
+				t = nil
+				break
+			end
+			-- A string key first, else the number; `false` is a value, not a missing one.
+			local k = part
+			if t[k] == nil and tonumber(part) then
+				k = tonumber(part)
+			end
+			t = t[k]
 		end
 		out("luatype", type(t))
 	elseif command == "texts" then

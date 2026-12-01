@@ -1022,9 +1022,29 @@ test("a change to an aura goes through ForeverAuras' import window and only coun
 		expect(eclipse.settings["load.class_and_spec.single"]).toBe("102");
 		expect(await luaType("Eclipse", "width")).toBe("number");
 		expect(await luaType("Eclipse", "load.use_never")).toBe("boolean");
+		// false is a value too, and the import window survives no reload.
 		expect(await luaType("Eclipse", "triggers.1.trigger.auranames.1")).toBe(
 			"string",
 		);
+
+		await call("aura_edit", {
+			id: "Eclipse",
+			changes: [{ path: "load.use_never", value: "false", as: "boolean" }],
+		});
+		command("reload");
+		at = await waitFor(/Connected to the test app\.$/, at);
+		at = await roundTrip("after reload", /heard: after reload$/, at);
+		// The reload rolled the saved auras back; the window it left is gone, so this one opens.
+		await call("aura_edit", {
+			id: "Eclipse",
+			changes: [{ path: "load.use_never", value: "false", as: "boolean" }],
+		});
+		command("importwindow update");
+		expect(await luaType("Eclipse", "load.use_never")).toBe("boolean");
+		expect((await read("Eclipse")).settings["load.use_never"]).toBe("false");
+		// Back to the state the next steps expect.
+		await call("aura_edit", change);
+		command("importwindow update");
 
 		// A refusal leaves the last decision as it was.
 		command("set combat 1");
