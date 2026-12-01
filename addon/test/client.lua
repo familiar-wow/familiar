@@ -467,10 +467,12 @@ local stub = {
 	-- 2: only attack power's buffs are, not its base
 	secretNpc = "0", -- 1: the merchant's name is secret
 	detector = "ok", -- missing: no issecretvalue; throws: it raises an error
-	importAnswer = "wait", -- ForeverAuras' import window: wait, accept or decline
 	auras = "fa", -- whose saved auras exist: fa (ForeverAuras), wa (WeakAuras), many (ForeverAuras
 	-- with 200 more, for paging) or none
 }
+
+-- ForeverAuras' import window while it is open: the aura offered and who to tell.
+local importWindow
 
 -- Saved auras as ForeverAuras and WeakAuras keep them: by id, groups list their children.
 local function savedAuras()
@@ -998,6 +1000,8 @@ local function api()
 			EncodeForPrint = function(_, s) return "P" .. s end,
 		}
 		e.LibStub = function(name) if name == "LibDeflate" then return deflate end end
+		-- The import window stays open until the player decides ("importwindow update|copy|
+		-- decline"); another import is refused meanwhile, as ForeverAurasAPI does.
 		e.ForeverAurasAPI = {
 			ExportAura = function(_, id) return displays[id] and ("EXPORT " .. id) end,
 			DecodeAuraString = function(_, s)
@@ -1013,18 +1017,12 @@ local function api()
 			end,
 			ImportAura = function(_, s, callback)
 				if stub.combat == "1" then return false, "in combat" end
+				if importWindow then return false, "another import is still open" end
 				local n = tonumber(s:match("^!WA:2!PZLS(%d+)$"))
 				local t = n and encoded[n]
 				if not t then return false, "not an aura import string" end
 				out("import", t.d.id)
-				if stub.importAnswer ~= "wait" then
-					local accepted = stub.importAnswer == "accept"
-					if accepted then
-						displays[t.d.id] = t.d
-						for _, child in ipairs(t.c or {}) do displays[child.id] = child end
-					end
-					callback(accepted, t.d.id)
-				end
+				importWindow = { aura = t, callback = callback, displays = displays }
 				return true
 			end,
 		}
@@ -1338,6 +1336,31 @@ for line in io.lines() do
 		local slot, id = rest:match("^(%d+)%s+(%d+)$")
 		env._equip(tonumber(slot), tonumber(id))
 		fire("PLAYER_EQUIPMENT_CHANGED", tonumber(slot), true)
+	elseif command == "importwindow" then
+		-- The player's choice in ForeverAuras' import window: update, copy or decline.
+		local w = importWindow
+		assert(w, "no import window is open")
+		importWindow = nil
+		if rest == "update" then
+			w.displays[w.aura.d.id] = w.aura.d
+			for _, child in ipairs(w.aura.c or {}) do w.displays[child.id] = child end
+			w.callback(true, w.aura.d.id)
+		elseif rest == "copy" then
+			local id = w.aura.d.id .. " 2"
+			w.aura.d.id = id
+			w.displays[id] = w.aura.d
+			w.callback(true, id)
+		else
+			w.callback(false)
+		end
+	elseif command == "luatype" then
+		-- The Lua type of a saved aura's setting: "luatype <id>|<path>".
+		local id, path = rest:match("^([^|]+)|(.+)$")
+		local t = env.ForeverAurasSaved.displays[id]
+		for part in path:gmatch("[^.]+") do
+			t = type(t) == "table" and (t[part] ~= nil and t[part] or t[tonumber(part)]) or nil
+		end
+		out("luatype", type(t))
 	elseif command == "texts" then
 		local shown = {}
 		for _, fontString in ipairs(strings) do

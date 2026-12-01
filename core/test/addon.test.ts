@@ -68,6 +68,8 @@ const texts: string[] = [];
 const errors: string[] = [];
 /** The auras ForeverAuras' import window was opened with. */
 const imports: string[] = [];
+/** Lua types of saved aura settings, each time a test asked. */
+const luatypes: string[] = [];
 /** What clicks on links in the window opened: "itemref <link>" or "questlog <id>". */
 const clicks: string[] = [];
 let game: Bun.Subprocess<"pipe", "pipe", "pipe">;
@@ -184,6 +186,7 @@ beforeAll(async () => {
 				if (line.startsWith("texts ")) texts.push(line.slice(6));
 				if (line.startsWith("error ")) errors.push(line.slice(6));
 				if (line.startsWith("import ")) imports.push(line.slice(7));
+				if (line.startsWith("luatype ")) luatypes.push(line.slice(8));
 				if (line.startsWith("itemref ") || line.startsWith("questlog "))
 					clicks.push(line);
 			}
@@ -959,11 +962,19 @@ test("a change to an aura goes through ForeverAuras' import window and only coun
 	};
 	const call = async (name: string, args: Record<string, unknown>) =>
 		(await tool(name).call(args)) as Record<string, unknown>;
-	const settings = async (id: string) =>
+	const read = async (id: string) =>
 		(await call("aura", { id })) as {
 			settings: Record<string, string>;
 			lastImport?: string;
+			copy?: string;
 		};
+	// What the client holds, as a Lua type, a frame after asking.
+	const luaType = async (aura: string, path: string) => {
+		const n = luatypes.length;
+		command(`luatype ${aura}|${path}`);
+		for (let i = 0; i < 100 && luatypes.length === n; i++) await Bun.sleep(10);
+		return luatypes[n];
+	};
 	at = await roundTrip("aura edits", /heard: aura edits$/, at);
 	const change = {
 		id: "Eclipse",
@@ -972,54 +983,91 @@ test("a change to an aura goes through ForeverAuras' import window and only coun
 			{ path: "load.use_never", value: "true", as: "boolean" },
 			{ path: "width", value: "64", as: "number" },
 			{ path: "triggers.1.trigger.unit" },
+			// In order: the selection emptied first, then one specialization set in it.
+			{ path: "load.class_and_spec.multi" },
+			{ path: "load.class_and_spec.multi.103", value: "true", as: "boolean" },
 		],
 	};
 	try {
-		// The window opens with the changed copy; until the player accepts, nothing changes.
+		// The window opens with the changed copy; until the player decides, nothing changes.
 		expect(await call("aura_edit", change)).toMatchObject({
 			opened: true,
-			changes: 4,
+			changes: 6,
 		});
 		expect(imports.at(-1)).toBe("Eclipse");
-		let eclipse = await settings("Eclipse");
+		let eclipse = await read("Eclipse");
 		expect(eclipse.settings["triggers.1.trigger.auranames.1"]).toBe(
 			"Finsternis",
 		);
-		expect(eclipse.settings["triggers.1.trigger.unit"]).toBe("player");
-		expect(eclipse.lastImport).toBeUndefined();
+		expect(eclipse.lastImport).toBe("pending");
+		// A second change while the window is open is refused, and the first one stays.
+		await expect(
+			tool("aura_edit").call({
+				id: "Eclipse",
+				changes: [{ path: "width", value: "1", as: "number" }],
+			}),
+		).rejects.toThrow(/another import is still open/);
+		expect((await read("Eclipse")).lastImport).toBe("pending");
 
-		// Accepted: the change is there, with its types, and the brain learns the outcome.
-		command("set importAnswer accept");
-		await call("aura_edit", change);
-		eclipse = await settings("Eclipse");
+		// The player chooses Update on that same window: the change is there, with its types.
+		command("importwindow update");
+		eclipse = await read("Eclipse");
+		expect(eclipse.lastImport).toBe("updated");
 		expect(eclipse.settings).toMatchObject({
 			"triggers.1.trigger.auranames.1": "Mondfeuer",
 			"triggers.1.trigger.auranames.2": "48517",
-			"load.use_never": "true",
-			width: "64",
+			"load.class_and_spec.multi.103": "true",
 		});
 		expect(eclipse.settings["triggers.1.trigger.unit"]).toBeUndefined();
-		expect(eclipse.lastImport).toBe("accepted");
+		expect(eclipse.settings["load.class_and_spec.single"]).toBe("102");
+		expect(await luaType("Eclipse", "width")).toBe("number");
+		expect(await luaType("Eclipse", "load.use_never")).toBe("boolean");
+		expect(await luaType("Eclipse", "triggers.1.trigger.auranames.1")).toBe(
+			"string",
+		);
 
-		// A group's own setting: its children stay as they were.
+		// A refusal leaves the last decision as it was.
+		command("set combat 1");
+		await expect(
+			tool("aura_edit").call({
+				id: "Eclipse",
+				changes: [{ path: "width", value: "1", as: "number" }],
+			}),
+		).rejects.toThrow(/in combat/);
+		expect((await read("Eclipse")).lastImport).toBe("updated");
+		command("set combat 0");
+
+		// A group's own setting: its children keep their changes.
 		await call("aura_edit", {
 			id: "Balance",
 			changes: [{ path: "grow", value: "LEFT" }],
 		});
-		expect((await settings("Balance")).settings.grow).toBe("LEFT");
+		command("importwindow update");
+		expect((await read("Balance")).settings.grow).toBe("LEFT");
 		expect(
-			(await settings("Eclipse")).settings["triggers.1.trigger.auranames.1"],
+			(await read("Eclipse")).settings["triggers.1.trigger.auranames.1"],
 		).toBe("Mondfeuer");
 
-		// Declined: nothing changes, and the brain learns that too.
-		command("set importAnswer decline");
+		// Import as Copy: this aura stays as it was, and the brain learns the copy's id.
 		await call("aura_edit", {
 			id: "Eclipse",
 			changes: [{ path: "width", value: "32", as: "number" }],
 		});
-		eclipse = await settings("Eclipse");
+		command("importwindow copy");
+		eclipse = await read("Eclipse");
+		expect(eclipse.lastImport).toBe("copied");
+		expect(eclipse.copy).toBe("Eclipse 2");
 		expect(eclipse.settings.width).toBe("64");
+
+		// Declined: nothing changes.
+		await call("aura_edit", {
+			id: "Eclipse",
+			changes: [{ path: "width", value: "16", as: "number" }],
+		});
+		command("importwindow decline");
+		eclipse = await read("Eclipse");
 		expect(eclipse.lastImport).toBe("declined");
+		expect(eclipse.settings.width).toBe("64");
 
 		// What cannot be done says why.
 		await expect(
@@ -1055,17 +1103,9 @@ test("a change to an aura goes through ForeverAuras' import window and only coun
 				changes: [{ path: "width", value: "yes", as: "boolean" }],
 			}),
 		).rejects.toThrow(/true or false/);
-		command("set combat 1");
-		await expect(
-			tool("aura_edit").call({
-				id: "Eclipse",
-				changes: [{ path: "width", value: "1", as: "number" }],
-			}),
-		).rejects.toThrow(/in combat/);
 	} finally {
 		command("set combat 0");
-		command("set importAnswer wait");
-		// The saved auras as they were, for later tests.
+		// The saved auras as they were, and no window left open, for later tests.
 		command("reload");
 		at = await waitFor(/Connected to the test app\.$/, at);
 	}

@@ -12,8 +12,8 @@ local format, concat, sort = string.format, table.concat, table.sort
 local Auras = {}
 ns.Auras = Auras
 
--- How the player decided on the last change offered for an aura (aura_edit), by id; shown with
--- the next detail of that aura.
+-- How the player decided on the last change offered for an aura (aura_edit), by id: "updated",
+-- "copied\t<the copy's id>" or "declined"; shown with the next detail of that aura.
 local decided = {}
 
 local PAGE = 3500 -- bytes of aura rows per list reply; the lane carries about 0.9 KB/s
@@ -432,7 +432,8 @@ local function encode(t)
 	return "!WA:2!" .. deflate:EncodeForPrint(deflate:CompressDeflate(serialized, { level = 9 }))
 end
 
--- "<id>" on the first line, then "s\t<path>\t<n|b|s><value>" or "r\t<path>" per change.
+-- "<id>" on the first line, then "s\t<path>\t<n|b|s><value>" or "r\t<path>" per change, applied
+-- in that order.
 local function edit(arg)
 	local api = _G.ForeverAurasAPI
 	if type(api) ~= "table" or not api.ImportAura then
@@ -473,13 +474,23 @@ local function edit(arg)
 	if changes == 0 then
 		return "error\tNo changes."
 	end
-	decided[id] = nil
-	local opened, reason = api:ImportAura(encode(decoded), function(accepted)
-		decided[id] = accepted and "accepted" or "declined"
+	local text = encode(decoded)
+	-- The window reports the id it imported: this aura's when the player chose Update, another
+	-- when they chose Import as Copy, which ForeverAuras preselects for an aura never updated.
+	local opened, reason = api:ImportAura(text, function(accepted, imported)
+		if not accepted then
+			decided[id] = "declined"
+		elseif imported == nil or imported == id then
+			decided[id] = "updated"
+		else
+			decided[id] = "copied\t" .. esc(imported)
+		end
 	end)
 	if not opened then
 		return "error\tForeverAuras did not open its import window: " .. esc(reason or "no reason given")
 	end
+	-- Only a window that opened replaces what the player decided last time.
+	decided[id] = "pending"
 	return "opened\t" .. changes
 end
 

@@ -319,18 +319,23 @@ export interface AuraState {
 	found: boolean;
 	/** The aura's settings as path and value, such as "triggers.1.trigger.auranames.1". */
 	settings: Record<string, string>;
-	/** How the player decided on the last change Familiar offered for this aura, this session. */
-	lastImport?: "accepted" | "declined";
+	/**
+	 * The last change Familiar offered for this aura, this session: still open in the import
+	 * window, taken as an update of this aura, imported as a copy (`copy` names it, this aura is
+	 * unchanged) or declined.
+	 */
+	lastImport?: "pending" | "updated" | "copied" | "declined";
+	/** The copy's id, when the player chose Import as Copy. */
+	copy?: string;
 	truncated?: boolean;
 }
 
 export type AuraValue = string | number | boolean;
 
-export interface AuraEdit {
-	/** Settings to set, by path as the aura tool shows them. */
-	set?: Record<string, AuraValue>;
-	/** Settings to remove, by path. */
-	remove?: string[];
+/** One change, by path as the aura tool shows it: a value sets it, none removes it. */
+export interface AuraChange {
+	path: string;
+	value?: AuraValue;
 }
 
 export interface AuraEditResult {
@@ -543,9 +548,15 @@ export class Game {
 	 * Offers a change to one of the player's auras in ForeverAuras' import window (FAM-71). The
 	 * addon applies it to an exported copy; nothing changes until the player accepts it there.
 	 */
-	async auraEdit(id: string, change: AuraEdit): Promise<AuraEditResult> {
+	async auraEdit(id: string, changes: AuraChange[]): Promise<AuraEditResult> {
 		const lines = [escapeField(id)];
-		for (const [path, value] of Object.entries(change.set ?? {})) {
+		// In the given order: removing a group of settings and then setting one in it is not the
+		// same as the other way round.
+		for (const { path, value } of changes) {
+			if (value === undefined) {
+				lines.push(`r\t${escapeField(path)}`);
+				continue;
+			}
 			const kind =
 				typeof value === "number"
 					? "n"
@@ -558,8 +569,6 @@ export class Game {
 				`s\t${escapeField(path)}\t${kind}${escapeField(String(value))}`,
 			);
 		}
-		for (const path of change.remove ?? [])
-			lines.push(`r\t${escapeField(path)}`);
 		if (lines.length === 1) throw new Error("No changes given.");
 		const arg = lines.join("\n");
 		const bytes = new TextEncoder().encode(arg).length;
@@ -576,7 +585,7 @@ export class Game {
 			return {
 				opened: true,
 				changes: optInt(count) ?? 0,
-				note: "ForeverAuras' import window is open in the game. The change takes effect only if the player accepts it there; the aura tool shows lastImport once the player decided.",
+				note: "ForeverAuras' import window is open in the game. Tell the player to choose Update (not Import as Copy, which ForeverAuras may preselect) and to import; nothing changes otherwise. The aura tool shows lastImport once they decided.",
 			};
 		});
 	}
@@ -1277,12 +1286,17 @@ export function parseAura(payload: string): AuraState {
 		const parts = line.split("\t").map(unescapeField);
 		if (parts[0] === "source") out.source = auraSource(parts[1]);
 		else if (parts[0] === "found") out.found = parts[1] === "1";
-		else if (
-			parts[0] === "import" &&
-			(parts[1] === "accepted" || parts[1] === "declined")
-		)
-			out.lastImport = parts[1];
-		else if (parts[0] === "p" && parts[1] !== undefined)
+		else if (parts[0] === "import") {
+			const state = parts[1];
+			if (
+				state === "pending" ||
+				state === "updated" ||
+				state === "copied" ||
+				state === "declined"
+			)
+				out.lastImport = state;
+			if (state === "copied" && parts[2]) out.copy = parts[2];
+		} else if (parts[0] === "p" && parts[1] !== undefined)
 			out.settings[parts[1]] = parts[2] ?? "";
 	}
 	return out;
