@@ -288,6 +288,40 @@ export interface LookupResult {
 	truncated?: boolean;
 }
 
+/** Where the player's auras come from; "none" when neither ForeverAuras nor WeakAuras runs. */
+export type AuraSource = "ForeverAuras" | "WeakAuras" | "none";
+
+export interface AuraRow {
+	id: string;
+	/** The group the aura is in. */
+	parent?: string;
+	/** What it shows: icon, aurabar, text, group, dynamicgroup and so on. */
+	kind: string;
+	/** Auras directly inside it, for a group. */
+	children?: number;
+	/** "never" when switched off, else the specializations, class or Forever talents it loads for. */
+	load?: string;
+	/** What its triggers watch: type, event, unit and the names or IDs, shortened. */
+	triggers?: string;
+}
+
+export interface AurasState {
+	source: AuraSource;
+	/** How many auras match, on all pages. */
+	total: number;
+	auras: AuraRow[];
+	/** The offset for the next page, when there is one. */
+	next?: number;
+}
+
+export interface AuraState {
+	source: AuraSource;
+	found: boolean;
+	/** The aura's settings as path and value, such as "triggers.1.trigger.auranames.1". */
+	settings: Record<string, string>;
+	truncated?: boolean;
+}
+
 export interface SliceMap {
 	eq: EquipmentState;
 	bags: BagsState;
@@ -458,6 +492,31 @@ export class Game {
 			}
 			return result;
 		});
+	}
+
+	/**
+	 * The player's auras (FAM-71), read fresh each time: they change whenever the player edits
+	 * them. Top-level ones by default, or those in `group`, or those whose name has `search`.
+	 */
+	async auras(
+		options: { search?: string; group?: string; offset?: number } = {},
+	): Promise<AurasState> {
+		const arg = [
+			String(Math.max(0, Math.floor(options.offset ?? 0))),
+			escapeField(options.group ?? ""),
+			escapeField((options.search ?? "").trim()),
+		].join("	");
+		return this.pull(`auras:${arg}`, "auras", arg, (_rev, payload) =>
+			parseAuras(payload),
+		);
+	}
+
+	/** One aura's settings; custom code only when `code` is set, shortened. */
+	async aura(id: string, code = false): Promise<AuraState> {
+		const arg = `${code ? 1 : 0}	${escapeField(id)}`;
+		return this.pull(`aura:${arg}`, "aura", arg, (_rev, payload) =>
+			parseAura(payload),
+		);
 	}
 
 	/** Asks the addon once; concurrent calls with the same key share the answer. */
@@ -1098,4 +1157,66 @@ export function parseTaxi(payload: string): TaxiState {
 		});
 	}
 	return truncated ? { nodes, truncated: true } : { nodes };
+}
+
+// Auras.lua -------------------------------------------------------------------------------
+
+/** A field for Auras.lua, escaped as it escapes its own: backslash, tab, CR and LF. */
+function escapeField(s: string): string {
+	return s
+		.replace(/\\/g, "\\\\")
+		.replace(/\t/g, "\\t")
+		.replace(/\r/g, "\\r")
+		.replace(/\n/g, "\\n");
+}
+
+/** One field as Auras.lua escapes it: backslash, tab, CR and LF. */
+function unescapeField(s: string): string {
+	return s.replace(/\\([\\tnr])/g, (_, c: string) =>
+		c === "t" ? "\t" : c === "n" ? "\n" : c === "r" ? "\r" : "\\",
+	);
+}
+
+function auraSource(value: string | undefined): AuraSource {
+	return value === "ForeverAuras" || value === "WeakAuras" ? value : "none";
+}
+
+export function parseAuras(payload: string): AurasState {
+	const out: AurasState = { source: "none", total: 0, auras: [] };
+	for (const line of linesOf(payload)) {
+		const parts = line.split("\t").map(unescapeField);
+		const [kind, ...rest] = parts;
+		if (kind === "source") out.source = auraSource(rest[0]);
+		else if (kind === "total") out.total = optInt(rest[0]) ?? 0;
+		else if (kind === "more") {
+			const next = optInt(rest[0]);
+			if (next !== undefined) out.next = next;
+		} else if (kind === "a" && rest[0]) {
+			const [id, parent, region, kids, load, triggers] = rest;
+			const row: AuraRow = { id, kind: region || "?" };
+			if (parent) row.parent = parent;
+			const n = optInt(kids);
+			if (n) row.children = n;
+			if (load) row.load = load;
+			if (triggers) row.triggers = triggers;
+			out.auras.push(row);
+		}
+	}
+	return out;
+}
+
+export function parseAura(payload: string): AuraState {
+	const out: AuraState = { source: "none", found: false, settings: {} };
+	for (const line of linesOf(payload)) {
+		if (line === "truncated") {
+			out.truncated = true;
+			continue;
+		}
+		const parts = line.split("\t").map(unescapeField);
+		if (parts[0] === "source") out.source = auraSource(parts[1]);
+		else if (parts[0] === "found") out.found = parts[1] === "1";
+		else if (parts[0] === "p" && parts[1] !== undefined)
+			out.settings[parts[1]] = parts[2] ?? "";
+	}
+	return out;
 }

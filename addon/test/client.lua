@@ -467,7 +467,41 @@ local stub = {
 	-- 2: only attack power's buffs are, not its base
 	secretNpc = "0", -- 1: the merchant's name is secret
 	detector = "ok", -- missing: no issecretvalue; throws: it raises an error
+	auras = "fa", -- whose saved auras exist: fa (ForeverAuras), wa (WeakAuras), many (ForeverAuras
+	-- with 200 more, for paging) or none
 }
+
+-- Saved auras as ForeverAuras and WeakAuras keep them: by id, groups list their children.
+local function savedAuras()
+	local long = "function(event, ...)\n\tlocal x = 1\n" .. string.rep("\t-- padding\n", 300) .. "\treturn true\nend"
+	return { displays = {
+		["Balance"] = { id = "Balance", regionType = "dynamicgroup", controlledChildren = { "Eclipse", "Moonfire DoT" },
+			grow = "CUSTOM", sort = "custom", customGrow = long, customSort = "function(a, b) return a > b end",
+			customAnchorPerUnit = "function() end", customAnchor = "function() return UIParent end" },
+		-- Loads for one specialization (102, which the stub client names Balance).
+		["Eclipse"] = { id = "Eclipse", parent = "Balance", regionType = "icon",
+			load = { use_class_and_spec = true, class_and_spec = { single = 102, multi = {} } },
+			triggers = { { trigger = { type = "aura2", unit = "player", auranames = { "Finsternis", "48517" } } } },
+			-- A custom check whose code starts with a comment, and its events.
+			conditions = { { check = { trigger = -1, variable = "customcheck", op = "UNIT_AURA",
+				value = "-- glow when ready\nfunction() return true end" } } } },
+		-- Switched off; a custom status trigger with long code and its settings beside it.
+		["Moonfire DoT"] = { id = "Moonfire DoT", parent = "Balance", regionType = "aurabar",
+			load = { use_never = true },
+			triggers = { { trigger = { type = "custom", custom = long, event = "Status",
+				custom_type = "status", custom_hide = "timed", customDuration = "function() return 5 end" } } } },
+		-- Several specializations, an older class setting, and Forever talent trees, one excluded.
+		["Shapes"] = { id = "Shapes", regionType = "icon",
+			load = { use_class_and_spec = false, class_and_spec = { multi = { [103] = true, [104] = true } },
+				use_class = true, class = { single = "DRUID" },
+				use_forever_spec = false, forever_spec = { multi = { DRUID_FERAL_COMBAT = true, DRUID_RESTORATION = false } } } },
+		-- Several chosen, but none ticked: it loads nowhere.
+		["Nowhere"] = { id = "Nowhere", regionType = "icon",
+			load = { use_class_and_spec = false, class_and_spec = { multi = {} } } },
+		["Tab	and\nnewline"] = { id = "Tab	and\nnewline", regionType = "text", displayText = "a\\b" },
+		["Übersicht"] = { id = "Übersicht", regionType = "text" },
+	} }
+end
 
 -- An opaque stand-in for a secret value: arithmetic, comparison, concatenation and tostring
 -- raise. The game is less strict in places (it may format or concatenate a secret into another
@@ -944,6 +978,19 @@ local function api()
 	end
 	if stub.detector == "missing" then e.issecretvalue = nil end
 	e.C_Secrets = { ShouldUnitStatsBeSecret = function() return stub.secretStats ~= "0" end }
+	e.GetSpecializationInfoByID = function(id) if id == 102 then return 102, "Balance" end end
+	if stub.auras == "fa" or stub.auras == "many" then e.ForeverAurasSaved = savedAuras() end
+	if stub.auras == "many" then
+		-- One id far longer than a page: it gets a page to itself, the list goes on after it.
+		local huge = "Many 000 " .. string.rep("x", 4000)
+		e.ForeverAurasSaved.displays[huge] = { id = huge, regionType = "icon" }
+		for i = 1, 200 do
+			local id = string.format("Many %03d", i)
+			e.ForeverAurasSaved.displays[id] = { id = id, regionType = "icon",
+				triggers = { { trigger = { type = "aura2", unit = "target", auranames = { "Debuff " .. i } } } } }
+		end
+	end
+	if stub.auras == "wa" then e.WeakAurasSaved = savedAuras() end
 	e.Enum = { BankType = { Character = 0 }, SpellBookSpellBank = { Player = 0 }, SpellBookItemType = { Spell = 1, FutureSpell = 2 } }
 	e.C_Bank = {FetchPurchasedBankTabData = function(kind) assert(kind == 0); return {{ ID = 22 }} end}
 	e.C_SkillInfo = {GetNumSkillLines = function() return 2 end, GetSkillLineInfo = function(i)

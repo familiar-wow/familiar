@@ -780,6 +780,173 @@ test("a missing or failing secret check hides the stats, and a secret NPC name i
 	expect(errors).toEqual([]);
 }, 60_000);
 
+test("reads the player's auras: the top level, a group, a search and one aura in detail", async () => {
+	let at = await waitFor(CONNECTED, 0);
+	const call = async (name: string, args: Record<string, unknown> = {}) => {
+		const tool = wowTools(gameState).find((t) => t.name === name);
+		if (!tool) throw new Error(`Missing tool: ${name}`);
+		return (await tool.call(args)) as Record<string, unknown>;
+	};
+	at = await roundTrip("auras", /heard: auras$/, at);
+
+	// The top level: the group and the auras outside it, sorted by name.
+	expect(await call("auras")).toEqual({
+		source: "ForeverAuras",
+		total: 5,
+		auras: [
+			{ id: "Balance", kind: "dynamicgroup", children: 2 },
+			{ id: "Nowhere", kind: "icon", load: "spec none" },
+			// Several specializations, an older class setting, and talent trees with one excluded.
+			{
+				id: "Shapes",
+				kind: "icon",
+				load: "spec 103,104; class DRUID; talents DRUID_FERAL_COMBAT,not DRUID_RESTORATION",
+			},
+			{ id: "Tab\tand\nnewline", kind: "text" },
+			{ id: "Übersicht", kind: "text" },
+		],
+	});
+	// Inside the group, in its order, with what loads them and what they watch.
+	const group = await call("auras", { group: "Balance" });
+	expect(group.auras).toEqual([
+		{
+			id: "Eclipse",
+			parent: "Balance",
+			kind: "icon",
+			load: "spec Balance (102)",
+			triggers: "aura2 player Finsternis 48517",
+		},
+		{
+			id: "Moonfire DoT",
+			parent: "Balance",
+			kind: "aurabar",
+			load: "never",
+			triggers: "custom Status",
+		},
+	]);
+	expect(await call("auras", { search: "moon" })).toMatchObject({
+		total: 1,
+		auras: [{ id: "Moonfire DoT" }],
+	});
+
+	// Detail: every setting, custom code only by its length unless asked for.
+	const eclipse = await call("aura", { id: "Eclipse" });
+	expect(eclipse).toMatchObject({
+		source: "ForeverAuras",
+		found: true,
+		settings: {
+			"load.class_and_spec.single": "102",
+			"load.use_class_and_spec": "true",
+			"triggers.1.trigger.auranames.1": "Finsternis",
+			"triggers.1.trigger.type": "aura2",
+			"conditions.1.check.op": "UNIT_AURA",
+		},
+	});
+	// A dynamic group's order, layout and anchors are code; their mode settings are not.
+	const balance = (await call("aura", { id: "Balance" })) as {
+		settings: Record<string, string>;
+	};
+	for (const key of [
+		"customGrow",
+		"customSort",
+		"customAnchorPerUnit",
+		"customAnchor",
+	])
+		expect(balance.settings[key]).toMatch(/^<code, \d+ bytes>$/);
+	expect(balance.settings.grow).toBe("CUSTOM");
+	expect(balance.settings.sort).toBe("custom");
+	const balanceCode = (await call("aura", {
+		id: "Balance",
+		includeCode: true,
+	})) as {
+		settings: Record<string, string>;
+	};
+	expect(balanceCode.settings.customSort).toBe(
+		"function(a, b) return a > b end",
+	);
+	expect(balanceCode.settings.customGrow?.endsWith("…")).toBe(true);
+	expect(balanceCode.settings.customGrow?.length).toBeLessThanOrEqual(2001);
+	// A custom check is code even when it starts with a comment.
+	expect(
+		(eclipse.settings as Record<string, string>)["conditions.1.check.value"],
+	).toMatch(/^<code, \d+ bytes>$/);
+	const moon = (await call("aura", { id: "Moonfire DoT" })) as {
+		settings: Record<string, string>;
+	};
+	expect(moon.settings["triggers.1.trigger.custom"]).toMatch(
+		/^<code, \d+ bytes>$/,
+	);
+	expect(moon.settings["triggers.1.trigger.customDuration"]).toMatch(
+		/^<code, /,
+	);
+	// Settings about the code are not code: they explain how the trigger behaves.
+	expect(moon.settings["triggers.1.trigger.custom_type"]).toBe("status");
+	expect(moon.settings["triggers.1.trigger.custom_hide"]).toBe("timed");
+	const withCode = (await call("aura", {
+		id: "Moonfire DoT",
+		includeCode: true,
+	})) as { settings: Record<string, string> };
+	const code = withCode.settings["triggers.1.trigger.custom"] ?? "";
+	expect(code.startsWith("function(event, ...)\n\tlocal x = 1")).toBe(true);
+	expect(code.endsWith("…")).toBe(true);
+	expect(code.length).toBeLessThanOrEqual(2001);
+
+	// Names with tabs and line breaks survive the trip; an unknown id is not found.
+	expect(await call("aura", { id: "Tab\tand\nnewline" })).toMatchObject({
+		found: true,
+		settings: { displayText: "a\\b" },
+	});
+	expect(await call("aura", { id: "nope" })).toMatchObject({
+		found: false,
+		settings: {},
+	});
+
+	try {
+		// Many auras come in pages that go on where the last one stopped.
+		command("set auras many");
+		command("reload");
+		at = await waitFor(/Connected to the test app\.$/, at);
+		at = await roundTrip("many auras", /heard: many auras$/, at);
+		const seen: string[] = [];
+		let offset: number | undefined = 0;
+		let pages = 0;
+		while (offset !== undefined) {
+			const page = (await call("auras", { search: "many", offset })) as {
+				total: number;
+				auras: { id: string }[];
+				next?: number;
+			};
+			expect(page.total).toBe(201);
+			expect(page.auras.length).toBeGreaterThan(0);
+			seen.push(...page.auras.map((a) => a.id));
+			offset = page.next;
+			pages++;
+		}
+		expect(pages).toBeGreaterThan(1);
+		// The id longer than a page came on a page of its own, and the list went on after it.
+		expect(seen).toHaveLength(201);
+		expect(new Set(seen).size).toBe(201);
+		expect(seen[0]?.length).toBe(4009);
+		expect(seen[1]).toBe("Many 001");
+
+		// Without ForeverAuras or WeakAuras there is nothing to read.
+		command("set auras none");
+		command("reload");
+		at = await waitFor(/Connected to the test app\.$/, at);
+		at = await roundTrip("no auras", /heard: no auras$/, at);
+		expect(await call("auras")).toEqual({
+			source: "none",
+			total: 0,
+			auras: [],
+		});
+	} finally {
+		command("set auras fa");
+		command("reload");
+		at = await waitFor(/Connected to the test app\.$/, at);
+	}
+	expect(errors).toEqual([]);
+}, 90_000);
+
 test("collector revisions follow late events and restart with the interface", async () => {
 	let at = await waitFor(CONNECTED, 0);
 	const call = async (name: string, args: Record<string, unknown> = {}) => {

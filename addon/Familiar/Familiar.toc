@@ -16,5 +16,6 @@ Transport.lua
 Links.lua
 Style.lua
 Collect.lua
+Auras.lua
 Chat.lua
 Familiar.lua
